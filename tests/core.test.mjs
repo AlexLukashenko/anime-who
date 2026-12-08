@@ -86,6 +86,36 @@ test('findMentions: упоминания и говорящие', () => {
   const { mentions, speakers } = findMentions(events, m);
   assert.deepEqual(mentions.map((x) => x.id).sort(), [155904, 156096]);
   assert.deepEqual(speakers.map((x) => x.id), [178876, 156096]);
+  // «猫猫に聞いてみよう 壬氏様»: Жэньши сам говорил две реплики назад — он в разговоре, Маомао — нет
+  const talk = Object.fromEntries(mentions.map((x) => [x.id, !!x.talk]));
+  assert.deepEqual(talk, { 155904: false, 156096: true });
+});
+
+test('findMentions: talk — упомянутый сам говорит в ближайших репликах', () => {
+  const m = buildMatcher(CHARACTERS);
+  let t = 0;
+  const line = (text, speakers = [], { gap = 1, speech = true } = {}) => {
+    t += gap;
+    const ev = { start: t, end: t + 2, text, speakers, speech };
+    t += 2;
+    return ev;
+  };
+  const talkOf = (events) => findMentions(events, m).mentions.map((x) => [x.id, !!x.talk]);
+
+  // Говорит после упоминания: «壬氏様» → «（壬氏）なんだ»
+  assert.deepEqual(talkOf([line('壬氏様'), line('なんだ', ['壬氏'])]), [[156096, true]]);
+  // Сам себя называет в той же реплике
+  assert.deepEqual(talkOf([line('壬氏が来た', ['壬氏'])]), [[156096, true]]);
+  // Говорил 4 реплики назад — ещё в разговоре; 5 — уже нет
+  const near = (n) => [line('はい', ['猫猫']), ...Array.from({ length: n - 1 }, () => line('ええ')), line('猫猫は？')];
+  assert.deepEqual(talkOf(near(4)), [[155904, true]]);
+  assert.deepEqual(talkOf(near(5)), [[155904, false]]);
+  // Песня между репликами не считается репликой
+  assert.deepEqual(talkOf([line('はい', ['猫猫']), line('♪～', [], { speech: false }), line('ええ'), line('ああ'), line('そう'), line('猫猫は？')]), [[155904, true]]);
+  // Длинная пауза — другая сцена
+  assert.deepEqual(talkOf([line('はい', ['猫猫']), line('猫猫は？', [], { gap: 30 })]), [[155904, false]]);
+  // Говорит кто-то другой
+  assert.deepEqual(talkOf([line('はい', ['高順']), line('猫猫は？')]), [[155904, false]]);
 });
 
 test('romajiKey сопоставляет варианты', () => {

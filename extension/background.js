@@ -13,7 +13,7 @@ import { matchAnilist, titleVariants, pickSearchHit } from './lib/match.js';
 const SHIKI = 'https://shikimori.io';
 const JIMAKU = 'https://jimaku.cc';
 const CLIENT_ID = 'kto-eto-anime-extension/0.1';
-const DATA_VERSION = 4; // поменять, если изменится формат подготовленных данных (2 — персонажи прошлых сезонов, 3 — хангыль и имена из меток говорящих, 4 — однознаковые имена и прозвища катаканой)
+const DATA_VERSION = 5; // поменять, если изменится формат подготовленных данных (2 — персонажи прошлых сезонов, 3 — хангыль и имена из меток говорящих, 4 — однознаковые имена и прозвища катаканой, 5 — пометка talk у упоминаний)
 
 // ---------- утилиты ----------
 
