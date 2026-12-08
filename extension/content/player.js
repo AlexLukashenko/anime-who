@@ -19,6 +19,7 @@
     showMain: true,
     showSupporting: true,
     showSpeakers: false,
+    hideTalking: false,
     noSpoilers: false,
     fPhoto: true,
     fRu: true,
@@ -704,6 +705,8 @@
     const c = charById(ev.id);
     if (!c || muted.has(c.id) || !roleAllowed(c)) return;
     if (kind === 'mention' && isNotHim(ev)) return;
+    // Персонаж сам участвует в разговоре — к нему обращаются, представлять его не нужно
+    if (kind === 'mention' && ev.talk && settings.hideTalking) return;
     const v = video.currentTime;
     const key = `${kind}:${c.id}`;
     const prev = lastShown.get(key);

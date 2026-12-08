@@ -424,22 +424,53 @@ export function matchText(matcher, text) {
   return [...found].map(([id, token]) => ({ id, token }));
 }
 
-/** Таймлайн упоминаний и говорящих по событиям субтитров. */
+// «Участвует в разговоре»: персонаж сам говорит (по метке говорящего) в этой реплике или в одной
+// из TALK_LINES ближайших до и после. Пауза между соседними репликами длиннее TALK_GAP секунд —
+// скорее всего, уже другая сцена: дальше не смотрим.
+export const TALK_LINES = 4;
+export const TALK_GAP = 10;
+
+function talksNear(events, said, i, id) {
+  if (said[i]?.has(id)) return true;
+  for (const dir of [-1, 1]) {
+    let edge = dir < 0 ? events[i].start : events[i].end;
+    for (let j = i + dir, n = 0; j >= 0 && j < events.length && n < TALK_LINES; j += dir) {
+      const ev = events[j];
+      if ((dir < 0 ? edge - ev.end : ev.start - edge) > TALK_GAP) break;
+      if (!ev.speech) continue; // звуки и песни — не реплики
+      if (said[j]?.has(id)) return true;
+      n++;
+      edge = dir < 0 ? ev.start : ev.end;
+    }
+  }
+  return false;
+}
+
+/**
+ * Таймлайн упоминаний и говорящих по событиям субтитров. Упоминание с talk: true — персонаж сам
+ * говорит рядом (к нему обращаются или говорят о нём при нём).
+ */
 export function findMentions(events, matcher) {
   const mentions = [];
   const speakers = [];
-  for (const ev of events) {
-    if (ev.speech) {
-      for (const { id, token } of matchText(matcher, ev.text)) {
-        mentions.push({ t: round2(ev.start), e: round2(ev.end), id, token });
-      }
-    }
+  const said = events.map((ev) => {
+    const ids = new Set();
     for (const label of ev.speakers || []) {
       for (const { id } of matchText(matcher, label)) {
         speakers.push({ t: round2(ev.start), e: round2(ev.end), id });
+        ids.add(id);
       }
     }
-  }
+    return ids.size ? ids : null;
+  });
+  events.forEach((ev, i) => {
+    if (!ev.speech) return;
+    for (const { id, token } of matchText(matcher, ev.text)) {
+      const m = { t: round2(ev.start), e: round2(ev.end), id, token };
+      if (talksNear(events, said, i, id)) m.talk = true;
+      mentions.push(m);
+    }
+  });
   return { mentions, speakers };
 }
 
