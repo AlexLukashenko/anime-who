@@ -67,6 +67,7 @@
   let announcedLock = false; // разовый подбор задержки по звуку (кнопка), когда автоподстройка выключена
   let manualOverride = false;
   let lastSubT = null;
+  let watchedUntil = null; // докуда (время субтитров) уже смотрели серию — после перемотки назад панель не забывает упомянутых
   const lastShown = new Map();
   let muted = new Set();
   // «Это не он»: id персонажа → слова, по которым его не считать упомянутым (в этом аниме)
@@ -102,6 +103,15 @@
     if (x == null) return '—';
     const s = x >= 0 ? '+' : '−';
     return `${s}${Math.abs(x).toFixed(1)} с`;
+  }
+
+  /** Время видео для панели: 75 → «1:15», 3725 → «1:02:05». */
+  function fmtTime(x) {
+    const s = Math.max(0, Math.floor(x));
+    const h = Math.floor(s / 3600);
+    const m = Math.floor((s % 3600) / 60);
+    const ss = String(s % 60).padStart(2, '0');
+    return h ? `${h}:${String(m).padStart(2, '0')}:${ss}` : `${m}:${ss}`;
   }
 
   function roleLabel(role) {
@@ -224,6 +234,7 @@
     offset = data.offset?.value ?? null;
     offsetHow = offset != null ? data.offset.source : null;
     lastSubT = null;
+    watchedUntil = null;
     knownIds = null;
     knownInfo = null;
     knownAll = false;
@@ -250,6 +261,7 @@
     announcedLock = false;
     manualOverride = false;
     lastSubT = null;
+    watchedUntil = null;
     lastShown.clear();
     knownIds = null;
     knownInfo = null;
@@ -449,6 +461,7 @@
   setInterval(() => {
     if (!data || !video || offset == null || !settings.enabled) return;
     const t = video.currentTime - offset;
+    if (!video.paused) watchedUntil = Math.max(watchedUntil ?? t, t);
     if (lastSubT == null || t < lastSubT || t - lastSubT > 2.5 || video.paused) { lastSubT = t; return; }
     const fire = (list, kind) => {
       for (let i = firstAfter(list, lastSubT); i < list.length && list[i].t <= t; i++) showBanner(list[i], kind);
@@ -536,6 +549,11 @@
   .name.open-card:hover { text-decoration: underline; text-underline-offset: 2px; }
   .ext { color: inherit; opacity: .45; text-decoration: none; font-size: .85em; margin-left: 4px; }
   .ext:hover { opacity: 1; }
+  .times { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 4px; align-items: center; }
+  .time { background: rgba(255,255,255,.08); border: 1px solid rgba(255,255,255,.14); color: #fff; border-radius: 6px;
+    padding: 0 6px; font: inherit; font-size: .74em; line-height: 1.6; cursor: pointer; font-variant-numeric: tabular-nums; }
+  .time:hover { background: rgba(255,255,255,.22); }
+  .times .more { font-size: .72em; opacity: .5; }
   .hidden-note { font-size: .78em; opacity: .55; margin: 10px 6px 0; line-height: 1.4; }
   .card-bg { position: absolute; inset: 0; background: rgba(0,0,0,.55); pointer-events: auto; display: grid; place-items: center; animation: in .2s ease-out; }
   .card { position: relative; width: min(560px, 86%); max-height: 84%; overflow: auto; display: flex; gap: 16px; padding: 16px;
@@ -832,10 +850,28 @@
       : '';
     if (hovering) return;
     if (!data?.characters?.length) { els.list.innerHTML = ''; return; }
-    const now = video && offset != null ? video.currentTime - offset : null;
+    const cur = video && offset != null ? video.currentTime - offset : null;
+    const now = cur == null ? null : Math.max(cur, watchedUntil ?? cur);
+    // id → когда называли до самого дальнего просмотренного момента (время субтитров; два имени в одной реплике — одно упоминание)
     const seen = new Map();
-    if (now != null) for (const m of data.mentions) { if (m.t > now) break; if (!isNotHim(m)) seen.set(m.id, m.t); }
-    const recent = [...seen.entries()].sort((a, b) => b[1] - a[1]).map(([id]) => charById(id)).filter(Boolean);
+    if (now != null) {
+      for (const m of data.mentions) {
+        if (m.t > now) break;
+        if (isNotHim(m)) continue;
+        const ts = seen.get(m.id) || [];
+        if (!ts.length || m.t - ts[ts.length - 1] > 1) ts.push(m.t);
+        seen.set(m.id, ts);
+      }
+    }
+    const recent = [...seen.entries()].sort((a, b) => b[1][b[1].length - 1] - a[1][a[1].length - 1]).map(([id]) => charById(id)).filter(Boolean);
+    // Последние три упоминания, новые первыми; клик — перемотка к реплике
+    const timesHtml = (id) => {
+      const ts = seen.get(id);
+      if (!ts) return '';
+      const last = ts.slice(-3).reverse();
+      const more = ts.length - last.length;
+      return `<div class="times">${last.map((t) => `<button class="time" data-seek="${t}" data-seek-id="${id}" title="Перемотать к этой реплике">${fmtTime(t + offset)}</button>`).join('')}${more ? `<span class="more" title="Ещё упоминаний раньше: ${more}">+${more}</span>` : ''}</div>`;
+    };
     // Персонажи прошлых сезонов — только если их назвали в этой серии
     let rest = data.characters.filter((c) => !seen.has(c.id) && !c.past).sort((a, b) => (a.role === b.role ? 0 : a.role === 'main' ? -1 : 1));
     let hiddenNote = '';
@@ -854,7 +890,7 @@
     const item = (c) => `<div class="item ${muted.has(c.id) ? 'muted' : ''} ${roleAllowed(c) ? '' : 'hidden-role'}" data-id="${c.id}">
         ${settings.fPhoto ? `<a class="pic open-card" data-card="${c.id}" title="Подробнее"><div class="ph" data-img="${c.id}"></div></a>` : ''}
         <div class="meta"><span class="name open-card" data-card="${c.id}" title="Подробнее"></span><a class="ext" data-open="${shikiUrl(c)}" href="${shikiUrl(c)}" target="_blank" rel="noopener noreferrer" title="Открыть на Shikimori в новой вкладке">↗</a>
-          <div class="sub"></div>${c.past ? '<div class="past"></div>' : ''}${settings.fDesc && c.desc ? '<div class="desc"></div>' : ''}${roleAllowed(c) ? (settings.onlyForgotten && recency[c.id]?.kind === 'recent' ? `<div class="note">без баннеров: ${c.gender === 'f' ? 'была' : c.gender === 'm' ? 'был' : 'был(а)'} недавно, в ${Number(recency[c.id].ep)} серии</div>` : '') : '<div class="note">не показывается в баннерах</div>'}${notHim.get(c.id)?.size ? `<div class="note">не считаю упоминанием: ${[...notHim.get(c.id)].map((t) => `«${esc(t)}»`).join(', ')} · <button data-unnothim="${c.id}">вернуть</button></div>` : ''}</div>
+          <div class="sub"></div>${c.past ? '<div class="past"></div>' : ''}${timesHtml(c.id)}${settings.fDesc && c.desc ? '<div class="desc"></div>' : ''}${roleAllowed(c) ? (settings.onlyForgotten && recency[c.id]?.kind === 'recent' ? `<div class="note">без баннеров: ${c.gender === 'f' ? 'была' : c.gender === 'm' ? 'был' : 'был(а)'} недавно, в ${Number(recency[c.id].ep)} серии</div>` : '') : '<div class="note">не показывается в баннерах</div>'}${notHim.get(c.id)?.size ? `<div class="note">не считаю упоминанием: ${[...notHim.get(c.id)].map((t) => `«${esc(t)}»`).join(', ')} · <button data-unnothim="${c.id}">вернуть</button></div>` : ''}</div>
         <button class="eye" data-mute="${c.id}" title="${muted.has(c.id) ? 'Снова показывать' : 'Не показывать баннеры'}">${muted.has(c.id) ? '◌' : '◉'}</button></div>`;
     els.list.innerHTML = (recent.length ? `<div class="section">Упоминались в этой серии</div>${recent.map(item).join('')}` : '')
       + (rest.length ? `<div class="section">${recent.length ? 'Остальные' : 'Персонажи'}</div>${rest.map(item).join('')}` : '')
@@ -892,11 +928,21 @@
     }
   }
 
+  /** Перемотка за пару секунд до реплики; баннер этого персонажа покажется снова. */
+  function seekToMention(t, id) {
+    if (!video || offset == null || !Number.isFinite(t)) return;
+    lastShown.delete(`mention:${id}`);
+    video.currentTime = Math.max(0, t + offset - 2);
+    renderPanel();
+  }
+
   function shikiUrl(c) {
     return `https://shikimori.io/characters/${Number(c.id)}`;
   }
 
   async function onListClick(e) {
+    const seek = e.target.closest('[data-seek]');
+    if (seek) { seekToMention(Number(seek.dataset.seek), Number(seek.dataset.seekId)); return; }
     const un = e.target.closest('[data-unnothim]');
     if (un) { unmarkNotHim(Number(un.dataset.unnothim)); return; }
     const cardLink = e.target.closest('[data-card]');
