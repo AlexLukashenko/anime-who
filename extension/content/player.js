@@ -569,6 +569,10 @@
   .card .chip:hover { background: rgba(255,255,255,.2); }
   .card .foot { margin-top: 12px; font-size: .82em; display: flex; gap: 12px; align-items: center; flex-wrap: wrap; }
   .card .warn { opacity: .5; font-size: .9em; }
+  .card .report { margin-left: auto; background: none; border: 0; padding: 0; color: #fff; font: inherit; font-size: .92em;
+    opacity: .55; cursor: pointer; text-decoration: underline; text-underline-offset: 2px; }
+  .card .report:hover { opacity: 1; }
+  .card .report:disabled { cursor: default; text-decoration: none; }
   .card .close { top: 10px; right: 10px; }
   .toast { position: absolute; left: 50%; bottom: 70px; transform: translateX(-50%); max-width: 70%;
     background: rgba(14,14,20,.9); padding: 8px 14px; border-radius: 10px; font-size: .9em; text-align: center;
@@ -606,7 +610,7 @@
       const b = e.target.closest('.banner[data-id]');
       if (!b) return;
       if (e.target.closest('.nothim')) { markNotHim(Number(b.dataset.id), b.dataset.token, b); return; }
-      openCard(Number(b.dataset.id));
+      openCard(Number(b.dataset.id), { t: Number(b.dataset.t), kind: b.dataset.kind, token: b.dataset.token || '' });
     });
     document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && card) { e.stopPropagation(); closeCard(); } }, true);
     // Колесо над панелью или карточкой должно листать их, а не доходить до плеера:
@@ -765,6 +769,8 @@
     el.className = 'banner';
     el.dataset.id = c.id;
     if (kind === 'mention' && ev.token) el.dataset.token = ev.token;
+    el.dataset.t = ev.t;
+    el.dataset.kind = kind;
     el.title = 'Подробнее о персонаже (видео встанет на паузу)';
     el.innerHTML = `${settings.fPhoto ? '<div class="ph"></div>' : ''}<div class="text">
       ${settings.fTag ? `<div class="tag ${kind}"></div>` : ''}<div class="name"></div>
@@ -992,9 +998,46 @@
 
   // ---------- карточка персонажа ----------
 
-  async function openCard(id) {
+  /** Последнее упоминание персонажа в уже просмотренной части серии — о нём и будет сообщение. */
+  function lastMentionOf(id) {
+    if (!data || !video || offset == null) return null;
+    const cur = video.currentTime - offset;
+    const until = Math.max(cur, watchedUntil ?? cur);
+    let last = null;
+    for (const m of data.mentions) {
+      if (m.t > until) break;
+      if (m.id === id && !isNotHim(m)) last = m;
+    }
+    return last ? { t: last.t, kind: 'mention', token: last.token || '' } : null;
+  }
+
+  /** «Сообщить о ложном баннере»: фон откроет готовую форму issue на GitHub, отправляет пользователь сам. */
+  async function reportFalse(c, m, btn) {
+    btn.disabled = true;
+    const label = btn.textContent;
+    btn.textContent = 'Открываю форму…';
+    const report = {
+      anime: { title: data.anime.title, malId: data.anime.malId, episode: data.anime.episode },
+      character: { id: c.id, ru: c.ru, jp: c.jp },
+      kind: m.kind,
+      token: m.token,
+      t: m.t,
+      offset: offset ?? 0,
+      subtitle: { name: data.subtitle?.name || '', custom: !!data.subtitle?.custom },
+      player: location.hostname,
+    };
+    const r = await send({ type: 'report-false-banner', report });
+    if (!r?.ok && r?.url) window.open(r.url, '_blank', 'noopener');
+    btn.disabled = false;
+    btn.textContent = label;
+    toast(r?.ok || r?.url ? 'Форма на GitHub открыта в новой вкладке — проверьте и отправьте.' : 'Не получилось открыть форму на GitHub.', 5000);
+  }
+
+  /** from — упоминание, с баннера которого открыли карточку; иначе берём последнее просмотренное. */
+  async function openCard(id, from = null) {
     const c = charById(id);
     if (!c) return;
+    const mention = from && Number.isFinite(from.t) ? from : lastMentionOf(id);
     ensureUi();
     const resume = card ? card.resume : !!(video && !video.paused);
     if (video && !video.paused) video.pause();
@@ -1011,7 +1054,8 @@
         <div class="desc">${c.desc ? '' : 'Загружаю описание…'}</div>
         <div class="rel" hidden></div>
         <div class="foot"><a class="chip" data-open="${shikiUrl(c)}" href="${shikiUrl(c)}" target="_blank" rel="noopener noreferrer">Открыть на Shikimori ↗</a>
-          <span class="warn">описание может спойлерить</span></div>
+          <span class="warn">описание может спойлерить</span>
+          ${mention && data.subtitle ? '<button class="report">Ложный баннер? Сообщить ↗</button>' : ''}</div>
       </div></div>`;
     const q = (sel) => bg.querySelector(sel);
     const others = [c.jp, c.romaji].filter((x) => x && x !== primary);
@@ -1021,8 +1065,11 @@
     if (recency[c.id]?.text) q('.ago').textContent = recency[c.id].text;
     if (c.desc) q('.desc').textContent = c.desc;
     if (c.seiyu?.length) { q('.seyu').hidden = false; q('.seyu').textContent = `Сэйю: ${c.seiyu.join(', ')}`; }
+    const rep = q('.report');
+    if (rep) rep.title = `${mention.kind === 'speaker' ? 'Метка говорящего' : `Упоминание «${mention.token}»`} в ${fmtTime(mention.t + (offset ?? 0))}: откроется форма issue на GitHub с аниме, серией, персонажем и репликой. Отправляете её вы сами.`;
     bg.addEventListener('click', (e) => {
       if (e.target === bg || e.target.closest('.close')) { closeCard(); return; }
+      if (e.target.closest('.report')) { reportFalse(c, mention, e.target.closest('.report')); return; }
       const rel = e.target.closest('[data-card]');
       if (rel) { openCard(Number(rel.dataset.card)); return; }
       const link = e.target.closest('[data-open]');
