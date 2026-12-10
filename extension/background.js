@@ -9,6 +9,7 @@ import { cleanDescription, relatedCharacters } from './lib/desc.js';
 import { parseAnimeRef } from './lib/refs.js';
 import { pickPrune } from './lib/cache.js';
 import { matchAnilist, titleVariants, pickSearchHit } from './lib/match.js';
+import { recencyNotes, recencyText, forgetGap, FORGET_DEFAULT, RECENCY_WINDOW } from './lib/history.js';
 
 const SHIKI = 'https://shikimori.io';
 const JIMAKU = 'https://jimaku.cc';
@@ -488,6 +489,7 @@ async function buildEpisode(info, episode) {
       }
     }
     Object.assign(result, prepared);
+    await rememberSeen(malId, episode, prepared);
     return result;
   }
   result.status = 'no-subs';
@@ -497,7 +499,13 @@ async function buildEpisode(info, episode) {
   return result;
 }
 
-// ---------- режим без спойлеров: кого зритель уже видел ----------
+// ---------- кого зритель уже видел: режим без спойлеров и «давно не было» ----------
+
+/** Кого называли в серии — чтобы для следующих серий не скачивать её субтитры заново. */
+async function rememberSeen(malId, episode, prepared) {
+  const ids = [...new Set([...(prepared.mentions || []), ...(prepared.speakers || [])].map((m) => m.id))];
+  await cacheSet(`seen3:${malId}:${episode}`, ids);
+}
 
 async function pool(items, limit, fn) {
   const queue = [...items];
@@ -508,18 +516,24 @@ async function pool(items, limit, fn) {
 }
 
 /**
- * «Знакомые» персонажи к началу серии: все из прошлых сезонов и все, кого называли
- * в субтитрах прошлых серий этого сезона. Кого называют в текущей серии, плеер добавляет сам.
+ * Кого зритель уже видел к началу серии.
+ * known — «знакомые» для режима без спойлеров: все из прошлых сезонов и все, кого называли
+ * в субтитрах прошлых серий этого сезона (кого называют в текущей серии, плеер добавляет сам).
+ * recency — когда персонажи были в прошлых сериях (lib/history.js), с готовым текстом пометки.
+ * all — проверить весь сезон (до 200 последних серий), иначе только последние — сколько нужно для gap.
+ * gap — сколько серий подряд без персонажа считать «давно» (настройка forgetEpisodes).
  */
-async function knownCharacters(malId, episode) {
+async function knownCharacters(malId, episode, { all = false, gap = FORGET_DEFAULT } = {}) {
   const settings = await getSettings();
   const shiki = await loadShikimori(malId);
   const anilist = await loadAnilist(malId);
   const cast = await loadCast(shiki, anilist);
   const known = new Set(cast.allPrevIds);
+  const seen = new Map();
   let checked = 0;
   let missing = 0;
-  const prevEpisodes = Array.from({ length: Math.max(0, Math.min(episode - 1, 200)) }, (_, i) => i + 1);
+  const from = Math.max(1, episode - (all ? 200 : Math.max(RECENCY_WINDOW, gap)));
+  const prevEpisodes = Array.from({ length: Math.max(0, episode - from) }, (_, i) => from + i);
   if (prevEpisodes.length) {
     const { characters } = cast;
     const seasonEps = shiki.episodes || shiki.episodesAired || anilist?.episodes || 0;
@@ -551,10 +565,18 @@ async function knownCharacters(malId, episode) {
         }
       }
       checked++;
+      seen.set(ep, ids);
       for (const id of ids) known.add(id);
     });
   }
-  return { known: [...known], checked, missing };
+  const notes = recencyNotes(seen, episode, cast.characters.map((c) => c.id), cast.allPrevIds, gap);
+  const pastIds = new Set(cast.characters.filter((c) => c.past).map((c) => c.id));
+  const recency = Object.fromEntries(Object.entries(notes).map(([id, n]) => [id, {
+    ...n,
+    // у персонажей только из прошлых сезонов и так написано «из прошлых сезонов»
+    text: n.kind === 'season' && pastIds.has(Number(id)) ? '' : recencyText(n),
+  }]));
+  return { known: [...known], recency, checked, missing };
 }
 
 // ---------- карточка персонажа ----------
@@ -781,7 +803,7 @@ const handlers = {
   async 'known-characters'(msg, sender) {
     const info = await getTab(sender.tab?.id ?? msg.tabId);
     if (!info.malId) return { known: null };
-    try { return await knownCharacters(info.malId, msg.episode || info.episode || 1); } catch (e) { return { known: null, error: String(e.message || e) }; }
+    try { return await knownCharacters(info.malId, msg.episode || info.episode || 1, { all: !!msg.all, gap: forgetGap(msg.gap) }); } catch (e) { return { known: null, error: String(e.message || e) }; }
   },
 
   async 'open-url'(msg, sender) {

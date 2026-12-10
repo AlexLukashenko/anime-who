@@ -7,6 +7,8 @@ export const SETTINGS_DEFAULTS = {
   showSpeakers: false, // «кто говорит», если в субтитрах есть метки говорящих
   hideTalking: false, // не показывать упомянутого, если он сам говорит в соседних репликах (по меткам говорящих)
   noSpoilers: false, // в панели — только тех, кого уже называли в этой или прошлых сериях
+  onlyForgotten: false, // баннеры только тех, кого давно не было: не называли и сам не говорил forgetEpisodes серий подряд
+  forgetEpisodes: 3, // «давно» — столько серий подряд (для onlyForgotten и пометки fRecency)
   // что показывать в баннере
   fPhoto: true,
   fRu: true, // имя по-русски
@@ -16,6 +18,7 @@ export const SETTINGS_DEFAULTS = {
   fTag: true, // пометка «упомянут» / «говорит»
   fToken: false, // как назвали в реплике (по-японски)
   fDesc: false, // краткое описание с Shikimori (может спойлерить)
+  fRecency: false, // пометка «давно не было»: «впервые с 3 серии», «новый персонаж»
   // поведение баннера
   bannerSeconds: 6,
   cooldownSeconds: 180, // не показывать одного и того же персонажа чаще

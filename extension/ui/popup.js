@@ -1,4 +1,5 @@
 import { SETTINGS_DEFAULTS } from '../lib/settings.js';
+import { recencyText, forgetGap } from '../lib/history.js';
 
 const $ = (id) => document.getElementById(id);
 // ?tab=ID — для отладки: открыть окно расширения как страницу для конкретной вкладки
@@ -53,6 +54,7 @@ for (const el of document.querySelectorAll('[data-setting]')) {
     else if (typeof def === 'number') {
       v = Number(String(el.value).replace(',', '.'));
       if (!Number.isFinite(v)) v = def;
+      if (key === 'forgetEpisodes') { v = forgetGap(v); el.value = v; }
     } else v = el.value;
     settings[key] = v;
     chrome.storage.sync.set({ [key]: v });
@@ -109,11 +111,12 @@ function renderPreview() {
   const box = $('preview');
   box.innerHTML = `<div class="pv">${s.fPhoto ? (photo ? '<img class="pv-ph" alt="">' : '<div class="pv-ph"></div>') : ''}<div>
     ${s.fTag ? '<div class="pv-tag"></div>' : ''}<div class="pv-name"></div>
-    ${sub ? '<div class="pv-sub"></div>' : ''}${s.fToken && c.token ? '<div class="pv-token"></div>' : ''}${s.fDesc && c.desc ? '<div class="pv-desc"></div>' : ''}</div></div>`;
+    ${sub ? '<div class="pv-sub"></div>' : ''}${s.fRecency ? '<div class="pv-ago"></div>' : ''}${s.fToken && c.token ? '<div class="pv-token"></div>' : ''}${s.fDesc && c.desc ? '<div class="pv-desc"></div>' : ''}</div></div>`;
   if (photo) box.querySelector('img.pv-ph').src = photo;
   if (s.fTag) box.querySelector('.pv-tag').textContent = tagFor(c);
   box.querySelector('.pv-name').textContent = primary;
   if (sub) box.querySelector('.pv-sub').textContent = sub;
+  if (s.fRecency) box.querySelector('.pv-ago').textContent = recencyText({ kind: 'last', ep: 3 });
   if (s.fToken && c.token) box.querySelector('.pv-token').textContent = `в реплике: «${c.token}»`;
   if (s.fDesc && c.desc) box.querySelector('.pv-desc').textContent = c.desc;
 }

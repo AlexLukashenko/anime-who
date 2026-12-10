@@ -21,6 +21,8 @@
     showSpeakers: false,
     hideTalking: false,
     noSpoilers: false,
+    onlyForgotten: false,
+    forgetEpisodes: 3,
     fPhoto: true,
     fRu: true,
     fJp: true,
@@ -29,6 +31,7 @@
     fTag: true,
     fToken: false,
     fDesc: false,
+    fRecency: false,
     bannerSeconds: 6,
     cooldownSeconds: 180,
     position: 'top-left',
@@ -72,6 +75,9 @@
   let knownIds = null; // режим без спойлеров: ID персонажей, знакомых к началу серии (null — ещё не знаем)
   let knownInfo = null;
   let knownLoading = false;
+  let knownAll = false; // проверены все прошлые серии, а не только последние (нужно режиму без спойлеров)
+  let knownGap = null; // с каким «давно» (серий подряд) посчитано recency
+  let recency = {}; // id → { kind, ep?, n?, text }: когда персонаж был в прошлых сериях (из фона, вместе с knownIds)
   let card = null; // открытая карточка персонажа: { id, resume }
   let pointerAt = 0; // когда мышь последний раз двигалась над видео
 
@@ -220,9 +226,12 @@
     lastSubT = null;
     knownIds = null;
     knownInfo = null;
+    knownAll = false;
+    knownGap = null;
+    recency = {};
     ensureUi();
     renderPanel();
-    if (settings.noSpoilers) loadKnown();
+    if (needHistory()) loadKnown();
     if (offset == null) { offset = defaultOffset(); offsetHow = offset > (Number(settings.startDelay) || 0) ? 'site' : 'default'; }
     if (data.status !== 'ok') toast(data.message || 'Субтитры не найдены — доступна только панель персонажей (Alt+Shift+C).');
     else toast(`«${data.anime.title}», ${data.anime.episode} серия · задержка субтитров ${fmtOffset(offset)}`, 4000);
@@ -244,6 +253,9 @@
     lastShown.clear();
     knownIds = null;
     knownInfo = null;
+    knownAll = false;
+    knownGap = null;
+    recency = {};
     closeCard({ resume: false });
     sync = { state: 'idle', observed: 0, vad: null, est: null };
     tabCaptureMode = false;
@@ -519,6 +531,7 @@
   .item .note button { background: none; border: 0; color: inherit; text-decoration: underline; cursor: pointer; font: inherit; padding: 0; }
   .banner:hover { border-color: rgba(255,255,255,.3); }
   .past { font-size: .78em; opacity: .6; margin-top: 2px; }
+  .ago { font-size: .78em; margin-top: 2px; color: #ffd27a; opacity: .9; }
   .open-card { cursor: pointer; }
   .name.open-card:hover { text-decoration: underline; text-underline-offset: 2px; }
   .ext { color: inherit; opacity: .45; text-decoration: none; font-size: .85em; margin-left: 4px; }
@@ -684,6 +697,17 @@
     setTimeout(() => { el.style.opacity = '0'; setTimeout(() => el.remove(), 600); }, ms);
   }
 
+  /** «Давно» — столько серий подряд без персонажа (как forgetGap в lib/history.js). */
+  function forgetGap() {
+    const n = Math.round(Number(settings.forgetEpisodes));
+    return Number.isFinite(n) && n >= 1 ? Math.min(30, n) : 3;
+  }
+
+  /** Кому нужны прошлые серии: панели без спойлеров, пометке «давно не было», режиму «только давно не было». */
+  function needHistory() {
+    return !!(settings.noSpoilers || settings.fRecency || settings.onlyForgotten);
+  }
+
   /** Кого показывать: фильтры по роли из вкладки «Настройки». */
   function roleAllowed(c) {
     return c.role === 'main' ? settings.showMain : settings.showSupporting;
@@ -707,6 +731,9 @@
     if (kind === 'mention' && isNotHim(ev)) return;
     // Персонаж сам участвует в разговоре — к нему обращаются, представлять его не нужно
     if (kind === 'mention' && ev.talk && settings.hideTalking) return;
+    // Режим «только кого давно не было»: недавно называли или он сам говорил — пропускаем.
+    // Пока прошлые серии не проверены или судить не по чему — показываем как обычно.
+    if (settings.onlyForgotten && recency[c.id]?.kind === 'recent') return;
     const v = video.currentTime;
     const key = `${kind}:${c.id}`;
     const prev = lastShown.get(key);
@@ -715,6 +742,7 @@
     lastShown.set(key, v);
     ensureUi();
     const { primary, sub, past } = nameParts(c);
+    const ago = settings.fRecency ? recency[c.id]?.text || '' : '';
     const el = document.createElement('div');
     el.className = 'banner';
     el.dataset.id = c.id;
@@ -722,7 +750,7 @@
     el.title = 'Подробнее о персонаже (видео встанет на паузу)';
     el.innerHTML = `${settings.fPhoto ? '<div class="ph"></div>' : ''}<div class="text">
       ${settings.fTag ? `<div class="tag ${kind}"></div>` : ''}<div class="name"></div>
-      ${sub ? '<div class="sub"></div>' : ''}${past ? '<div class="past"></div>' : ''}
+      ${sub ? '<div class="sub"></div>' : ''}${past ? '<div class="past"></div>' : ''}${ago ? '<div class="ago"></div>' : ''}
       ${settings.fToken && ev.token ? '<div class="token"></div>' : ''}
       ${settings.fDesc && c.desc ? '<div class="desc"></div>' : ''}</div>
       ${kind === 'mention' && ev.token ? '<button class="nothim"></button>' : ''}`;
@@ -734,6 +762,7 @@
     set('.name', primary);
     set('.sub', sub);
     set('.past', past);
+    set('.ago', ago);
     set('.token', `в реплике: «${ev.token}»`);
     set('.desc', c.desc);
     els.stack.appendChild(el);
@@ -811,8 +840,8 @@
     let rest = data.characters.filter((c) => !seen.has(c.id) && !c.past).sort((a, b) => (a.role === b.role ? 0 : a.role === 'main' ? -1 : 1));
     let hiddenNote = '';
     if (settings.noSpoilers) {
-      if (!knownIds) {
-        hiddenNote = knownLoading || !knownInfo ? 'Без спойлеров: проверяю прошлые серии…' : 'Без спойлеров: не удалось проверить прошлые серии.';
+      if (!knownIds || !knownAll) {
+        hiddenNote = knownLoading || !knownInfo || !knownAll ? 'Без спойлеров: проверяю прошлые серии…' : 'Без спойлеров: не удалось проверить прошлые серии.';
         rest = [];
       } else {
         const before = rest.length;
@@ -825,7 +854,7 @@
     const item = (c) => `<div class="item ${muted.has(c.id) ? 'muted' : ''} ${roleAllowed(c) ? '' : 'hidden-role'}" data-id="${c.id}">
         ${settings.fPhoto ? `<a class="pic open-card" data-card="${c.id}" title="Подробнее"><div class="ph" data-img="${c.id}"></div></a>` : ''}
         <div class="meta"><span class="name open-card" data-card="${c.id}" title="Подробнее"></span><a class="ext" data-open="${shikiUrl(c)}" href="${shikiUrl(c)}" target="_blank" rel="noopener noreferrer" title="Открыть на Shikimori в новой вкладке">↗</a>
-          <div class="sub"></div>${c.past ? '<div class="past"></div>' : ''}${settings.fDesc && c.desc ? '<div class="desc"></div>' : ''}${roleAllowed(c) ? '' : '<div class="note">не показывается в баннерах</div>'}${notHim.get(c.id)?.size ? `<div class="note">не считаю упоминанием: ${[...notHim.get(c.id)].map((t) => `«${esc(t)}»`).join(', ')} · <button data-unnothim="${c.id}">вернуть</button></div>` : ''}</div>
+          <div class="sub"></div>${c.past ? '<div class="past"></div>' : ''}${settings.fDesc && c.desc ? '<div class="desc"></div>' : ''}${roleAllowed(c) ? (settings.onlyForgotten && recency[c.id]?.kind === 'recent' ? `<div class="note">без баннеров: ${c.gender === 'f' ? 'была' : c.gender === 'm' ? 'был' : 'был(а)'} недавно, в ${Number(recency[c.id].ep)} серии</div>` : '') : '<div class="note">не показывается в баннерах</div>'}${notHim.get(c.id)?.size ? `<div class="note">не считаю упоминанием: ${[...notHim.get(c.id)].map((t) => `«${esc(t)}»`).join(', ')} · <button data-unnothim="${c.id}">вернуть</button></div>` : ''}</div>
         <button class="eye" data-mute="${c.id}" title="${muted.has(c.id) ? 'Снова показывать' : 'Не показывать баннеры'}">${muted.has(c.id) ? '◌' : '◉'}</button></div>`;
     els.list.innerHTML = (recent.length ? `<div class="section">Упоминались в этой серии</div>${recent.map(item).join('')}` : '')
       + (rest.length ? `<div class="section">${recent.length ? 'Остальные' : 'Персонажи'}</div>${rest.map(item).join('')}` : '')
@@ -888,19 +917,31 @@
     renderPanel();
   }
 
-  // ---------- режим без спойлеров ----------
+  // ---------- прошлые серии: режим без спойлеров и «давно не было» ----------
 
   async function loadKnown() {
     if (knownLoading || !data) return;
     knownLoading = true;
     renderPanel();
     const forData = data;
-    const r = await send({ type: 'known-characters', episode: data.anime?.episode });
+    // Для «давно не было» хватает последних серий; режиму без спойлеров нужны все
+    const all = !!settings.noSpoilers;
+    const gap = forgetGap();
+    const r = await send({ type: 'known-characters', episode: data.anime?.episode, all, gap });
     knownLoading = false;
     if (data !== forData) return; // пока проверяли, сменилась серия
     knownInfo = r || { known: null };
+    knownAll = all;
+    knownGap = gap;
     knownIds = r?.known ? new Set(r.known) : null;
+    recency = r?.recency || {};
     renderPanel();
+    // Пока проверяли, включили режим без спойлеров или поменяли число серий
+    if (historyStale()) loadKnown();
+  }
+
+  function historyStale() {
+    return needHistory() && (!knownInfo || (settings.noSpoilers && !knownAll) || knownGap !== forgetGap());
   }
 
   // ---------- карточка персонажа ----------
@@ -919,7 +960,7 @@
     bg.innerHTML = `<div class="card" role="dialog" aria-label="Персонаж">
       <div class="ph big"></div>
       <div class="body"><button class="close" title="Закрыть (Esc)">×</button>
-        <div class="name"></div><div class="sub"></div>${past ? '<div class="past"></div>' : ''}
+        <div class="name"></div><div class="sub"></div>${past ? '<div class="past"></div>' : ''}${recency[c.id]?.text ? '<div class="ago"></div>' : ''}
         <div class="seyu" hidden></div>
         <div class="desc">${c.desc ? '' : 'Загружаю описание…'}</div>
         <div class="rel" hidden></div>
@@ -931,6 +972,7 @@
     q('.name').textContent = primary;
     q('.sub').textContent = [...new Set([...others, roleLabel(c.role)])].join(' · ') || sub;
     if (past) q('.past').textContent = past;
+    if (recency[c.id]?.text) q('.ago').textContent = recency[c.id].text;
     if (c.desc) q('.desc').textContent = c.desc;
     if (c.seiyu?.length) { q('.seyu').hidden = false; q('.seyu').textContent = `Сэйю: ${c.seiyu.join(', ')}`; }
     bg.addEventListener('click', (e) => {
@@ -1037,7 +1079,7 @@
       const v = defaultOffset();
       setOffset(v, v > (Number(settings.startDelay) || 0) ? 'site' : 'default', { save: false });
     }
-    if ('noSpoilers' in changes && settings.noSpoilers && !knownIds) loadKnown();
+    if (['noSpoilers', 'fRecency', 'onlyForgotten', 'forgetEpisodes'].some((k) => k in changes) && historyStale()) loadKnown();
     if ('autoSync' in changes) {
       if (settings.autoSync) ensureAudioSync();
       else if (!oneShot) stopListening();
