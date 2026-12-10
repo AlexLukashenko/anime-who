@@ -8,6 +8,7 @@ import { pickPrune } from '../extension/lib/cache.js';
 import { matchAnilist, titleVariants, pickSearchHit } from '../extension/lib/match.js';
 import { SyncEstimator, OffsetTracker } from '../extension/lib/sync.js';
 import { recencyNotes, recencyText, forgetGap } from '../extension/lib/history.js';
+import { falseBannerIssue, lineAt, fmtClock, ISSUES_URL } from '../extension/lib/report.js';
 
 // Синтетические строки в формате японских [cc]-субтитров: метки говорящих, фуригана, ремарки, музыка
 const CC_SRT = `1\r\n00:00:04,504 --> 00:00:08,883\r\n{\\an8}（風の音）\r\n（鳥の声）\r\n\r\n2\r\n00:00:20,645 --> 00:00:23,732\r\n（商人）はい… はい\r\n\r\n3\r\n00:01:03,980 --> 00:01:05,982\r\n{\\an8}♪～\r\n\r\n4\r\n00:02:39,826 --> 00:02:41,619\r\n（高順(ガオシュン)）薬草(やくそう)… ですか\r\n\r\n5\r\n00:02:41,703 --> 00:02:42,787\r\n（壬氏(ジンシ)）そうだ\r\n\r\n6\r\n00:02:43,288 --> 00:02:46,249\r\n市場(いちば)で買った箱に\r\n入っていたものだ\r\n\r\n7\r\n00:02:50,000 --> 00:02:52,000\r\n猫猫に聞いてみよう 壬氏様\r\n\r\n`;
@@ -434,4 +435,38 @@ test('«Давно не было»: последний раз, весь сезо
   assert.equal(forgetGap('abc'), 3);
   assert.equal(forgetGap(99), 30);
   assert.equal(forgetGap(2.4), 2);
+});
+
+test('«Сообщить о ложном баннере»: реплика по времени и готовая форма issue', () => {
+  const { events } = parseSubtitle(CC_SRT, 'x.ja[cc].srt');
+  assert.equal(lineAt(events, 170), '猫猫に聞いてみよう 壬氏様');
+  assert.equal(lineAt(events, 161.7), '（壬氏）そうだ'); // round2 от 161.703 — та же реплика, с меткой говорящего
+  assert.equal(lineAt(events, 500), '');
+  assert.equal(fmtClock(75), '1:15');
+  assert.equal(fmtClock(3725.9), '1:02:05');
+
+  const base = {
+    anime: { title: 'Монолог фармацевта', malId: 54492, episode: 20 },
+    character: { id: 156096, ru: 'Жэньши', jp: '壬氏' },
+    kind: 'mention', token: '壬氏', t: 170, offset: 85.5, line: '猫猫に聞いてみよう 壬氏様',
+    subtitle: { name: 'Kusuriya 20.srt', custom: false }, site: 'yummyani', player: 'kodik.info', version: '0.3.7',
+  };
+  const url = new URL(falseBannerIssue(base));
+  assert.equal(`${url.origin}${url.pathname}`, ISSUES_URL);
+  const title = url.searchParams.get('title');
+  const body = url.searchParams.get('body');
+  assert.equal(title, 'Ложный баннер: Жэньши — «壬氏» (Монолог фармацевта, 20 серия)');
+  assert.match(body, /\*\*Аниме:\*\* Монолог фармацевта — 20 серия \(MAL 54492\)/);
+  assert.match(body, /shikimori\.io\/characters\/156096/);
+  assert.match(body, /\*\*Реплика:\*\* 猫猫に聞いてみよう 壬氏様/);
+  assert.match(body, /\*\*Время:\*\* 4:15 в видео \(в субтитрах 2:50, задержка \+85\.5 с\)/);
+  assert.match(body, /Jimaku — Kusuriya 20\.srt/);
+  assert.match(body, /yummyani · kodik\.info/);
+  assert.match(body, /0\.3\.7/);
+
+  const sp = new URL(falseBannerIssue({ ...base, kind: 'speaker', token: '', line: '', offset: -2, subtitle: { name: 'my.ass', custom: true } }));
+  assert.match(sp.searchParams.get('title'), /метка говорящего/);
+  assert.doesNotMatch(sp.searchParams.get('body'), /Реплика/);
+  assert.match(sp.searchParams.get('body'), /задержка −2\.0 с/);
+  assert.match(sp.searchParams.get('body'), /свой файл — my\.ass/);
 });

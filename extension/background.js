@@ -10,6 +10,7 @@ import { parseAnimeRef } from './lib/refs.js';
 import { pickPrune } from './lib/cache.js';
 import { matchAnilist, titleVariants, pickSearchHit } from './lib/match.js';
 import { recencyNotes, recencyText, forgetGap, FORGET_DEFAULT, RECENCY_WINDOW } from './lib/history.js';
+import { falseBannerIssue, lineAt } from './lib/report.js';
 
 const SHIKI = 'https://shikimori.io';
 const JIMAKU = 'https://jimaku.cc';
@@ -579,6 +580,18 @@ async function knownCharacters(malId, episode, { all = false, gap = FORGET_DEFAU
   return { known: [...known], recency, checked, missing };
 }
 
+// ---------- «Сообщить о ложном баннере» ----------
+
+/** Текст реплики, с которой началось упоминание: субтитры серии скачиваются заново (или свой файл). */
+async function mentionLine(info, episode, t) {
+  const sub = info.subtitle;
+  let text = null;
+  if (sub?.custom) text = (await cacheGet(`subCustom:${info.malId}:${episode}`))?.text;
+  else if (sub?.url) text = await downloadText(sub.url);
+  if (!text) return '';
+  return lineAt(parseSubtitle(text, sub.name).events, t);
+}
+
 // ---------- карточка персонажа ----------
 
 async function characterCard(id) {
@@ -804,6 +817,23 @@ const handlers = {
     const info = await getTab(sender.tab?.id ?? msg.tabId);
     if (!info.malId) return { known: null };
     try { return await knownCharacters(info.malId, msg.episode || info.episode || 1, { all: !!msg.all, gap: forgetGap(msg.gap) }); } catch (e) { return { known: null, error: String(e.message || e) }; }
+  },
+
+  async 'report-false-banner'(msg, sender) {
+    const r = msg.report;
+    if (!r?.anime || !r?.character) return { ok: false };
+    const info = await getTab(sender.tab?.id);
+    let line = '';
+    try { line = await mentionLine(info, r.anime.episode, r.t); } catch (e) { console.warn('Реплика для сообщения не найдена', e); }
+    const url = falseBannerIssue({ ...r, line, site: info.site || '', version: chrome.runtime.getManifest().version });
+    try {
+      const opts = { url, active: true };
+      if (sender.tab) { opts.index = sender.tab.index + 1; opts.openerTabId = sender.tab.id; opts.windowId = sender.tab.windowId; }
+      await chrome.tabs.create(opts);
+      return { ok: true };
+    } catch {
+      return { ok: false, url };
+    }
   },
 
   async 'open-url'(msg, sender) {
