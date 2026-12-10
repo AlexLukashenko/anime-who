@@ -7,6 +7,7 @@ import { relatedCharacters, stripSpoilers } from '../extension/lib/desc.js';
 import { pickPrune } from '../extension/lib/cache.js';
 import { matchAnilist, titleVariants, pickSearchHit } from '../extension/lib/match.js';
 import { SyncEstimator, OffsetTracker } from '../extension/lib/sync.js';
+import { recencyNotes, recencyText, forgetGap } from '../extension/lib/history.js';
 
 // Синтетические строки в формате японских [cc]-субтитров: метки говорящих, фуригана, ремарки, музыка
 const CC_SRT = `1\r\n00:00:04,504 --> 00:00:08,883\r\n{\\an8}（風の音）\r\n（鳥の声）\r\n\r\n2\r\n00:00:20,645 --> 00:00:23,732\r\n（商人）はい… はい\r\n\r\n3\r\n00:01:03,980 --> 00:01:05,982\r\n{\\an8}♪～\r\n\r\n4\r\n00:02:39,826 --> 00:02:41,619\r\n（高順(ガオシュン)）薬草(やくそう)… ですか\r\n\r\n5\r\n00:02:41,703 --> 00:02:42,787\r\n（壬氏(ジンシ)）そうだ\r\n\r\n6\r\n00:02:43,288 --> 00:02:46,249\r\n市場(いちば)で買った箱に\r\n入っていたものだ\r\n\r\n7\r\n00:02:50,000 --> 00:02:52,000\r\n猫猫に聞いてみよう 壬氏様\r\n\r\n`;
@@ -393,4 +394,44 @@ test('Однознаковые имена — только отдельным с
   assert.equal(romajiToKatakana('Ryuujirou'), 'リュージロー');
   assert.equal(romajiToKatakana('Cakey'), null); // не романдзи
   assert.equal(romajiToKatakana('Greed'), null);
+});
+
+test('«Давно не было»: последний раз, весь сезон, окно, пропуски и число серий', () => {
+  const seen = new Map([[1, [10, 11, 12]], [2, [10]], [3, [10, 11]], [4, [10]], [5, [10]], [6, [10]], [7, [10]]]);
+  const notes = recencyNotes(seen, 8, [10, 11, 12, 13, 14], new Set([14]));
+  assert.deepEqual(notes[10], { kind: 'recent', ep: 7 }); // был в прошлой серии
+  assert.deepEqual(notes[11], { kind: 'last', ep: 3 }); // не было в 4–7
+  assert.deepEqual(notes[12], { kind: 'last', ep: 1 });
+  assert.deepEqual(notes[13], { kind: 'new' }); // весь сезон проверен, нигде не было
+  assert.deepEqual(notes[14], { kind: 'season' }); // был в прошлом сезоне
+  // Не было две серии подряд — при «давно» = 3 ещё недавно, при 2 — уже давно
+  assert.deepEqual(recencyNotes(seen, 6, [11])[11], { kind: 'recent', ep: 3 });
+  assert.deepEqual(recencyNotes(seen, 6, [11], new Set(), 2)[11], { kind: 'last', ep: 3 });
+  assert.deepEqual(recencyNotes(seen, 7, [11])[11], { kind: 'last', ep: 3 });
+  assert.deepEqual(recencyNotes(seen, 8, [11], new Set(), 5)[11], { kind: 'recent', ep: 3 });
+  assert.deepEqual(recencyNotes(seen, 8, [10], new Set(), 1)[10], { kind: 'recent', ep: 7 });
+  // Проверены не все серии (окно или нет субтитров): за пропуск не заглядываем
+  const gap = new Map([[1, [11]], [3, [10]], [4, [10]], [5, [10]], [6, [10]]]);
+  assert.deepEqual(recencyNotes(gap, 7, [11, 12])[11], { kind: 'none', n: 4 });
+  assert.deepEqual(recencyNotes(gap, 7, [12])[12], { kind: 'none', n: 4 });
+  assert.deepEqual(recencyNotes(gap, 7, [12], new Set(), 5), {}); // 4 серии из 5 нужных — судить нельзя
+  assert.deepEqual(recencyNotes(new Map([[5, [10]], [6, [10]]]), 7, [11]), {}); // две серии — мало
+  assert.deepEqual(recencyNotes(new Map(), 1, [10]), {}); // первая серия
+  assert.deepEqual(recencyNotes(new Map([[1, [10]]]), 2, [11]), { 11: { kind: 'new' } });
+
+  assert.equal(recencyText({ kind: 'last', ep: 3 }), 'впервые с 3 серии');
+  assert.equal(recencyText({ kind: 'none', n: 4 }), 'впервые за 4 серии');
+  assert.equal(recencyText({ kind: 'none', n: 12 }), 'впервые за 12 серий');
+  assert.equal(recencyText({ kind: 'none', n: 21 }), 'впервые за 21 серию');
+  assert.equal(recencyText({ kind: 'season' }), 'впервые в этом сезоне');
+  assert.equal(recencyText({ kind: 'new' }), 'новый персонаж');
+  assert.equal(recencyText({ kind: 'recent', ep: 7 }), '');
+  assert.equal(recencyText(null), '');
+
+  assert.equal(forgetGap(5), 5);
+  assert.equal(forgetGap('7'), 7);
+  assert.equal(forgetGap(0), 3);
+  assert.equal(forgetGap('abc'), 3);
+  assert.equal(forgetGap(99), 30);
+  assert.equal(forgetGap(2.4), 2);
 });
