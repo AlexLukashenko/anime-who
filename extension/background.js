@@ -11,6 +11,7 @@ import { pickPrune } from './lib/cache.js';
 import { matchAnilist, titleVariants, pickSearchHit } from './lib/match.js';
 import { recencyNotes, recencyText, forgetGap, FORGET_DEFAULT, RECENCY_WINDOW } from './lib/history.js';
 import { falseBannerIssue, lineAt } from './lib/report.js';
+import { parseVideoTitle } from './lib/titles.js';
 
 const SHIKI = 'https://shikimori.io';
 const JIMAKU = 'https://jimaku.cc';
@@ -113,15 +114,17 @@ async function loadShikimori(malId) {
 }
 
 const SEARCH_QUERY = `query($q: String!) {
-  animes(search: $q, limit: 8) { id malId name russian japanese english kind }
+  animes(search: $q, limit: 8) { id malId name russian japanese english kind airedOn { year } }
 }`;
 
-/** Поиск аниме по названию со страницы (для сайтов без ссылки на Shikimori/MAL). */
-async function searchShikimori(title) {
+/**
+ * Поиск аниме по названию со страницы (для сайтов без ссылки на Shikimori/MAL).
+ * variants — готовые варианты названия (Rutube: разобраны из названия ролика), year и series — см. pickSearchHit.
+ */
+async function searchShikimori(title, { variants = titleVariants(title), year = null, series = false } = {}) {
   const q = (title || '').trim();
-  const variants = titleVariants(q);
   if (!variants.length) return null;
-  const key = `search2:${q.toLowerCase()}`;
+  const key = `search2:${q.toLowerCase()}${year ? `|${year}` : ''}${series ? '|tv' : ''}`;
   const cached = await cacheGet(key, 7 * DAY);
   if (cached !== null) return cached || null;
   // «Русское / Romaji»: сначала точное совпадение по любой части, иначе первый результат первой
@@ -132,7 +135,7 @@ async function searchShikimori(title) {
       headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
       body: JSON.stringify({ query: SEARCH_QUERY, variables: { q: v } }),
     });
-    const found = pickSearchHit((await res.json())?.data?.animes || [], v);
+    const found = pickSearchHit((await res.json())?.data?.animes || [], v, { year, series });
     if (found.exact) { hit = found.hit; break; }
     hit ||= found.hit;
   }
@@ -646,7 +649,7 @@ async function waitForTopInfo(tabId, ms = 8000) {
   const until = Date.now() + ms;
   while (Date.now() < until) {
     const t = await getTab(tabId);
-    if (t.malId) return t;
+    if (t.malId || t.notAnime) return t; // notAnime: страница сообщила, что это не серия аниме (Rutube) — ждать нечего
     await new Promise((r) => setTimeout(r, 300));
   }
   return getTab(tabId);
@@ -707,47 +710,73 @@ function sampleCharacter(data) {
   return { id: best.id, ru: best.ru, jp: best.jp, romaji: best.romaji, role: best.role, img: best.img, desc: best.desc, gender: best.gender, token };
 }
 
+/**
+ * Что открыто на странице: аниме (ручной выбор → ссылка на странице → поиск по названию), серия, озвучка.
+ * reload: false — не перезагружать плеер здесь (окно расширения перезагрузит его само).
+ */
+async function applyPageInfo(tabId, msg, { reload = true } = {}) {
+  const cur = await getTab(tabId);
+  const patch = {
+    site: msg.site,
+    url: msg.url,
+    pageTitle: msg.title,
+    dub: msg.dub || cur.dub,
+    topEpisode: msg.episode ?? null,
+    player: msg.player || '',
+    notAnime: false,
+    pageMsg: msg, // снимут ручной выбор в окне расширения — пересчитаем всё заново
+  };
+  // Как искать по названию: как есть или (Rutube) по названию, сезону и году, разобранным из названия ролика
+  let search = msg.site !== 'other' && msg.title ? { title: msg.title } : null;
+  if (msg.site === 'rutube') {
+    const v = parseVideoTitle(msg);
+    patch.topEpisode = v.episode;
+    patch.dub = v.dub;
+    patch.notAnime = !v.anime; // не серия аниме (другое видео, обзор, анонс) — молчим, пока не укажут вручную
+    search = v.anime ? { title: v.titles.join(' / '), variants: v.titles, year: v.year, series: true } : null;
+  }
+  // Аниме ищется по названию (ссылки на Shikimori/MAL нет) — ручной выбор запоминается и для названия:
+  // на Rutube у каждой серии своя страница, поправить достаточно один раз.
+  patch.searchKey = search && !msg.malId ? search.title.toLowerCase() : null;
+  const pk = pageKey(msg.url);
+  const keys = [pk && `ovr:${pk}`, patch.searchKey && `ovrT:${patch.searchKey}`].filter(Boolean);
+  const stored = keys.length ? await chrome.storage.local.get(keys) : {};
+  const ovr = (pk && stored[`ovr:${pk}`]) || null;
+  const titleMal = (patch.searchKey && stored[`ovrT:${patch.searchKey}`]) || null;
+  const manual = ovr?.malId || titleMal || null;
+  patch.override = ovr || titleMal ? { malId: manual, episode: ovr?.episode || null } : null;
+  let auto = msg.malId || null;
+  let autoSource = auto ? 'page' : null;
+  if (!auto && !manual && search) {
+    try {
+      const found = await searchShikimori(search.title, search);
+      if (found) { auto = found.malId; autoSource = 'search'; }
+    } catch (e) { console.warn('Поиск на Shikimori не удался', e); }
+  }
+  const malId = manual || auto;
+  patch.autoMalId = manual ? (cur.autoMalId ?? auto) : auto; // что нашлось бы без ручного выбора
+  patch.malId = malId;
+  patch.malSource = manual ? 'manual' : autoSource;
+  if (cur.malId && cur.malId !== malId) patch.translation = null;
+  const next = await patchTab(tabId, patch);
+  // Плеер уже загрузил данные, а страница сообщила другое аниме/серию/озвучку
+  // (сменили серию без перезагрузки плеера или плеер успел спросить раньше страницы) — перезагружаем.
+  // Плеер спрашивал, но аниме тогда не было (Rutube: перешли с другого ролика на серию) — тоже перезагружаем.
+  const loaded = cur.loaded;
+  if (reload && loaded) {
+    const expected = chooseEpisode(next, loaded.playerEpisode).episode;
+    const changed = loaded.malId == null ? !!malId
+      : loaded.malId !== malId || loaded.episode !== expected || loaded.dubKey !== dubKey(next);
+    if (changed) sendToPlayer(tabId, { type: 'reload' });
+  }
+  return { ok: true, malId };
+}
+
 // ---------- сообщения ----------
 
 const handlers = {
   async 'page-info'(msg, sender) {
-    const tabId = sender.tab.id;
-    const cur = await getTab(tabId);
-    const patch = {
-      site: msg.site,
-      url: msg.url,
-      pageTitle: msg.title,
-      dub: msg.dub || cur.dub,
-      topEpisode: msg.episode ?? null,
-      player: msg.player || '',
-    };
-    // Ручной выбор пользователя для этой страницы
-    const pk = pageKey(msg.url);
-    const ovr = pk ? (await chrome.storage.local.get(`ovr:${pk}`))[`ovr:${pk}`] : null;
-    patch.override = ovr || null;
-    let malId = ovr?.malId || msg.malId || null;
-    let malSource = ovr?.malId ? 'manual' : msg.malId ? 'page' : null;
-    if (!malId && msg.title && msg.site !== 'other') {
-      try {
-        const found = await searchShikimori(msg.title);
-        if (found) { malId = found.malId; malSource = 'search'; }
-      } catch (e) { console.warn('Поиск на Shikimori не удался', e); }
-    }
-    patch.autoMalId = ovr?.malId ? (cur.autoMalId ?? msg.malId ?? null) : malId; // что нашлось бы без ручного выбора
-    patch.malId = malId;
-    patch.malSource = malSource;
-    if (cur.malId && cur.malId !== malId) patch.translation = null;
-    const next = await patchTab(tabId, patch);
-    // Плеер уже загрузил данные, а страница сообщила другое аниме/серию/озвучку
-    // (сменили серию без перезагрузки плеера или плеер успел спросить раньше страницы) — перезагружаем.
-    const loaded = cur.loaded;
-    if (loaded) {
-      const expected = chooseEpisode(next, loaded.playerEpisode).episode;
-      if (loaded.malId !== malId || loaded.episode !== expected || loaded.dubKey !== dubKey(next)) {
-        sendToPlayer(tabId, { type: 'reload' });
-      }
-    }
-    return { ok: true, malId };
+    return applyPageInfo(sender.tab.id, msg);
   },
 
   async 'kodik-episode'(msg, sender) {
@@ -764,7 +793,9 @@ const handlers = {
     const tabId = sender.tab.id;
     let info = await waitForTopInfo(tabId);
     if (!info.malId) {
-      if (!info.site) return { status: 'no-anime' }; // не страница аниме — молчим
+      // Плеер спросил, а аниме нет: появится (Rutube: видео сменилось без перезагрузки страницы) — перезагрузим его
+      await patchTab(tabId, { loaded: { malId: null } });
+      if (!info.site || info.notAnime) return { status: 'no-anime' }; // не страница аниме — молчим
       return { status: 'no-anime', message: 'Не понял, какое это аниме. Укажите его в окне расширения: «Что смотрим» → ссылка на Shikimori.' };
     }
     if (info.site === 'yummyani' && info.topEpisode == null) {
@@ -894,13 +925,22 @@ const handlers = {
     const malId = parseAnimeRef(msg.anime);
     if (msg.anime && !malId) return { ok: false, error: 'Не понял ссылку: нужна ссылка на Shikimori/MyAnimeList или число' };
     const episode = Number(msg.episode) > 0 ? Number(msg.episode) : null;
+    // Аниме ищется по названию — выбор аниме действует для всех страниц с этим названием (следующие серии
+    // на Rutube) и снимается тоже для всех; за страницей остаётся только номер серии.
     const key = `ovr:${pk}`;
-    if (!malId && !episode) await chrome.storage.local.remove(key);
-    else await chrome.storage.local.set({ [key]: { malId, episode } });
-    const next = await patchTab(msg.tabId, {
-      override: malId || episode ? { malId, episode } : null,
-      ...(malId ? { malId, malSource: 'manual' } : { malId: info.autoMalId ?? info.malId, malSource: info.autoMalId ? 'page' : info.malSource }),
-    });
+    const pageMal = info.searchKey ? null : malId;
+    if (!pageMal && !episode) await chrome.storage.local.remove(key);
+    else await chrome.storage.local.set({ [key]: { malId: pageMal, episode } });
+    if (info.searchKey) {
+      if (malId) await chrome.storage.local.set({ [`ovrT:${info.searchKey}`]: malId });
+      else await chrome.storage.local.remove(`ovrT:${info.searchKey}`);
+    }
+    const next = info.pageMsg
+      ? await applyPageInfo(msg.tabId, info.pageMsg, { reload: false })
+      : await patchTab(msg.tabId, {
+        override: malId || episode ? { malId, episode } : null,
+        ...(malId ? { malId, malSource: 'manual' } : { malId: info.autoMalId ?? info.malId, malSource: info.autoMalId ? 'page' : info.malSource }),
+      });
     sendToPlayer(msg.tabId, { type: 'reload' });
     return { ok: true, malId: next.malId };
   },

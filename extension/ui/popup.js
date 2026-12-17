@@ -173,12 +173,20 @@ const EP_SOURCE = {
 let whatTouched = false;
 
 function renderWhat(info) {
+  // На Rutube аниме и серия берутся из названия ролика, а не со страницы
+  const rutube = info.site === 'rutube';
   if (info.malId) {
     $('what-title').textContent = info.title || info.pageTitle || `Shikimori ID ${info.malId}`;
+    const malSource = rutube && info.malSource === 'search' ? 'найдено по названию ролика' : MAL_SOURCE[info.malSource];
+    const epSource = rutube && info.episodeSource === 'page' ? 'из названия ролика' : EP_SOURCE[info.episodeSource];
     $('what-ep').textContent = [
-      MAL_SOURCE[info.malSource] || '',
-      info.episode ? `серия ${info.episode} — ${EP_SOURCE[info.episodeSource] || ''}` : 'серия определится, когда запустите видео',
+      malSource || '',
+      info.episode ? `серия ${info.episode} — ${epSource || ''}` : 'серия определится, когда запустите видео',
     ].filter(Boolean).join(' · ');
+  } else if (info.notAnime) {
+    // Rutube: другое видео, обзор или анонс — расширение молчит, форму не раскрываем
+    $('what-title').textContent = info.pageTitle || 'Это не серия аниме';
+    $('what-ep').textContent = 'Не похоже на серию аниме: нет номера серии в названии или ролик не про аниме. Если это аниме — укажите его вручную.';
   } else {
     $('what-title').textContent = info.pageTitle || 'Аниме не определилось';
     $('what-ep').textContent = 'Не нашёл это аниме на Shikimori — укажите ссылку ниже.';

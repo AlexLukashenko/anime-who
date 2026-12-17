@@ -62,9 +62,20 @@ export function titleVariants(title) {
 
 const normTitle = (x) => String(x || '').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '');
 
-/** Из выдачи поиска: точное совпадение по любому названию, иначе первое. */
-export function pickSearchHit(list, q) {
+// Не сериал: у фильма, клипа или промо-ролика серий нет
+const NOT_SERIES = new Set(['movie', 'music', 'pv', 'cm']);
+
+/**
+ * Из выдачи поиска: точное совпадение по любому названию, иначе первое.
+ * year — год из названия ролика: без точного совпадения важнее первого результата.
+ * series — ищем серию сериала (Rutube): фильмы, клипы и промо-ролики — в последнюю очередь.
+ */
+export function pickSearchHit(list, q, { year = null, series = false } = {}) {
   const nq = normTitle(q);
-  const exact = (list || []).find((a) => [a.russian, a.name, a.english, a.japanese].some((n) => normTitle(n) === nq));
-  return { hit: exact || list?.[0] || null, exact: !!exact };
+  const all = list || [];
+  const exact = all.find((a) => [a.russian, a.name, a.english, a.japanese].some((n) => normTitle(n) === nq));
+  if (exact) return { hit: exact, exact: true };
+  const pool = series && all.some((a) => !NOT_SERIES.has(a.kind)) ? all.filter((a) => !NOT_SERIES.has(a.kind)) : all;
+  const byYear = year ? pool.find((a) => a.airedOn?.year === year) : null;
+  return { hit: byYear || pool[0] || null, exact: false };
 }

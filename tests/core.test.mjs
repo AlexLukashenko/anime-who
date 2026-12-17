@@ -9,6 +9,7 @@ import { matchAnilist, titleVariants, pickSearchHit } from '../extension/lib/mat
 import { SyncEstimator, OffsetTracker } from '../extension/lib/sync.js';
 import { recencyNotes, recencyText, forgetGap } from '../extension/lib/history.js';
 import { falseBannerIssue, lineAt, fmtClock, ISSUES_URL } from '../extension/lib/report.js';
+import { parseVideoTitle } from '../extension/lib/titles.js';
 
 // Синтетические строки в формате японских [cc]-субтитров: метки говорящих, фуригана, ремарки, музыка
 const CC_SRT = `1\r\n00:00:04,504 --> 00:00:08,883\r\n{\\an8}（風の音）\r\n（鳥の声）\r\n\r\n2\r\n00:00:20,645 --> 00:00:23,732\r\n（商人）はい… はい\r\n\r\n3\r\n00:01:03,980 --> 00:01:05,982\r\n{\\an8}♪～\r\n\r\n4\r\n00:02:39,826 --> 00:02:41,619\r\n（高順(ガオシュン)）薬草(やくそう)… ですか\r\n\r\n5\r\n00:02:41,703 --> 00:02:42,787\r\n（壬氏(ジンシ)）そうだ\r\n\r\n6\r\n00:02:43,288 --> 00:02:46,249\r\n市場(いちば)で買った箱に\r\n入っていたものだ\r\n\r\n7\r\n00:02:50,000 --> 00:02:52,000\r\n猫猫に聞いてみよう 壬氏様\r\n\r\n`;
@@ -469,4 +470,57 @@ test('«Сообщить о ложном баннере»: реплика по �
   assert.doesNotMatch(sp.searchParams.get('body'), /Реплика/);
   assert.match(sp.searchParams.get('body'), /задержка −2\.0 с/);
   assert.match(sp.searchParams.get('body'), /свой файл — my\.ass/);
+});
+
+test('Rutube: аниме, сезон, серия и озвучка из названия ролика', () => {
+  const p = (title, category = 'Аниме', channel = '') => parseVideoTitle({ title, category, channel, tags: [] });
+  // Сезон перед серией не путается с номером серии: «сезон 1 серия 72», «1 серия 3 сезона»
+  assert.deepEqual(p('Блич - сезон 1 серия 72 / Bleach', 'Аниме', 'Анимешечка'),
+    { anime: true, episode: 72, season: 1, year: null, titles: ['Блич', 'Bleach'], dub: 'Анимешечка' });
+  assert.deepEqual(p('Наруто - 1 сезон 4 серия / Naruto').titles, ['Наруто', 'Naruto']);
+  assert.equal(p('Наруто - 1 сезон 4 серия / Naruto').episode, 4);
+  const sl = p('Поднятие уровня в одиночку - 1 серия 3 сезона');
+  assert.equal(sl.episode, 1);
+  assert.deepEqual(sl.titles, ['Поднятие уровня в одиночку 3']);
+  // Название серии в «ёлочках», год в скобках, цифра внутри названия
+  const h = p('Поднятие уровня в одиночку 1 серия «Я привыкну к этому» (аниме-сериал, 2024)');
+  assert.deepEqual([h.titles, h.episode, h.year], [['Поднятие уровня в одиночку'], 1, 2024]);
+  assert.deepEqual(p('Поднятие уровня в одиночку 2: Восстаньте из тени 1 серия (аниме-сериал, 2025)').titles, ['Поднятие уровня в одиночку 2: Восстаньте из тени']);
+  // Студия озвучки в квадратных скобках важнее канала, пометки качества — не студия; сезон дописываем к названию
+  const jjk = p('[4K] Магическая битва 3 СЕЗОН (Смертельная миграция) - 12 серия ФИНАЛ [OnWave]', 'Аниме', 'OnWave | Озвучка и дубляж');
+  assert.deepEqual([jjk.titles, jjk.season, jjk.episode, jjk.dub], [['Магическая битва 3'], 3, 12, 'OnWave']);
+  assert.deepEqual(p('Магическая битва 2 сезон  - 1 Серия  [OnWave]').titles, ['Магическая битва 2']);
+  // Сезон уже в названии — не дописываем: «Фрирен 2», «2nd Season», «Overlord II»
+  assert.deepEqual(p('Провожающая в последний путь Фрирен 2 - серия 10 / Sousou no Frieren 2nd Season').titles,
+    ['Провожающая в последний путь Фрирен 2', 'Sousou no Frieren 2nd Season']);
+  assert.deepEqual(p('Фрирен 2 сезон 9 серия | Sousou no Frieren 2nd Season').titles, ['Фрирен 2', 'Sousou no Frieren 2nd Season']);
+  assert.deepEqual(p('Повелитель 2 сезон 3 серия / Overlord II').titles, ['Повелитель 2', 'Overlord II']);
+  assert.deepEqual([p('Атака титанов S03E05').season, p('Атака титанов S03E05').episode], [3, 5]);
+  assert.deepEqual(p('Серия 5. Тетрадь смерти').titles, ['Тетрадь смерти']);
+  // Не в категории «Аниме», но слово «аниме» в названии — подходит
+  assert.equal(p('Монолог фармацевта 2 сезон 11 серия аниме', 'Разное').anime, true);
+  // Не серия аниме: обзор, реакция, анонс со сборником серий, озвучка глав манги, сериал не из аниме
+  assert.equal(p('Монолог Фармацевта 1 серия 1 сезон | Реакция | Iromaic').anime, false);
+  assert.equal(p('Обзор сериала "Монолог фармацевта" 1 сезон 1 серия', 'Сериалы').anime, false);
+  assert.equal(p('Монолог фармацевта 3 сезон 1-4 серия [Анонс] [Дата выхода]').anime, false);
+  assert.equal(p('Монолог Фармацевта (озвучка 1-11 глав)').anime, false);
+  assert.equal(p('Сериал Тайны острова Мако 1 серия', 'Сериалы').anime, false);
+  assert.equal(p('').anime, false);
+  // Тег «anime» у ролика — тоже признак
+  assert.equal(parseVideoTitle({ title: 'Хоримия 3 серия', category: 'Разное', tags: ['anime'] }).anime, true);
+});
+
+test('поиск по названию ролика: год и сериал важнее первого результата', () => {
+  const movie = { malId: '59841', russian: 'Поднятие уровня в одиночку: Повторное пробуждение', kind: 'movie', airedOn: { year: 2024 } };
+  const s2 = { malId: '58567', russian: 'Поднятие уровня в одиночку 2: Восстаньте из тени', kind: 'tv', airedOn: { year: 2025 } };
+  const s1 = { malId: '52299', russian: 'Поднятие уровня в одиночку', kind: 'tv', airedOn: { year: 2024 } };
+  // Без подсказок — как раньше: первый
+  assert.equal(pickSearchHit([movie, s2, s1], 'Поднятие уровня в одиночку 3').hit, movie);
+  // Ищем серию — фильм в последнюю очередь; год из названия ролика выбирает сезон
+  assert.equal(pickSearchHit([movie, s2, s1], 'Поднятие уровня в одиночку 3', { series: true }).hit, s2);
+  assert.equal(pickSearchHit([movie, s2, s1], 'Поднятие уровня в одиночку 3', { series: true, year: 2024 }).hit, s1);
+  // Точное совпадение важнее всего
+  assert.deepEqual(pickSearchHit([s2, s1], 'Поднятие уровня в одиночку', { year: 2025, series: true }), { hit: s1, exact: true });
+  // Одни фильмы — берём первый, а не ничего
+  assert.equal(pickSearchHit([movie], 'что-то', { series: true }).hit, movie);
 });

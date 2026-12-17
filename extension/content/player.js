@@ -5,7 +5,8 @@
 
   // Скрипт подключён ко всем сайтам, чтобы работать с любым плеером (Kodik, CVH, Alloha,
   // Aksor, VK…), но включается только если сам фрейм или его предки — поддерживаемый сайт.
-  const SUPPORTED = /(^|\.)(yummyani\.me|yummy-anime\.ru|dreamerscast\.com|shikimori\.(io|one))$/;
+  // Rutube: видео прямо на странице ролика (на чужих сайтах его плеер молчит — там нет нашей страницы).
+  const SUPPORTED = /(^|\.)(yummyani\.me|yummy-anime\.ru|dreamerscast\.com|rutube\.ru|shikimori\.(io|one))$/;
   const hostOf = (o) => { try { return new URL(o).hostname; } catch { return ''; } };
   const ancestors = location.ancestorOrigins ? [...location.ancestorOrigins] : [];
   const known = [location.origin, ...ancestors].some((o) => SUPPORTED.test(hostOf(o)));

@@ -1,4 +1,4 @@
-// Страница аниме (YummyAnime / DreamCast / Shikimori): какое аниме, какая серия, какая озвучка.
+// Страница аниме (YummyAnime / DreamCast / Rutube / Shikimori): какое аниме, какая серия, какая озвучка.
 // Сам плеер может быть любым — его обслуживает content/player.js во фрейме с видео.
 (() => {
   if (window.top !== window) return;
@@ -6,7 +6,8 @@
   const host = location.hostname;
   const SITE = /yummyani\.me$|yummy-anime\.ru$/.test(host) ? 'yummyani'
     : /dreamerscast\.com$/.test(host) ? 'dreamcast'
-      : /shikimori\./.test(host) ? 'shikimori' : 'other';
+      : /(^|\.)rutube\.ru$/.test(host) ? 'rutube'
+        : /shikimori\./.test(host) ? 'shikimori' : 'other';
 
   function send(msg) {
     try { return chrome.runtime.sendMessage(msg).catch(() => null); } catch { return Promise.resolve(null); }
@@ -112,13 +113,51 @@
     return values.find((v) => /озвучка|субтитры/i.test(v)) || '';
   }
 
+  // ---------- Rutube: название, категория и канал ролика из API сайта ----------
+  // Разбирает название на аниме, сезон и серию фон (lib/titles.js): здесь import недоступен.
+
+  const rutubeVideos = new Map();
+  function rutubeVideo() {
+    const m = location.pathname.match(/^\/(?:video(?:\/private)?|play\/embed)\/([0-9a-f]{32})/);
+    if (!m) return Promise.resolve(null);
+    const id = m[1];
+    if (!rutubeVideos.has(id)) {
+      const p = new URL(location.href).searchParams.get('p'); // ключ доступа к ролику по ссылке
+      const fromPage = () => ({ // если API не ответил — из разметки (она отстаёт при переходах без перезагрузки)
+        title: document.querySelector('h1')?.textContent?.trim() || document.querySelector('meta[property="og:title"]')?.content || '',
+        category: '',
+        channel: '',
+        tags: [...document.querySelectorAll('meta[property="og:video:tag"]')].map((x) => x.content),
+      });
+      rutubeVideos.set(id, fetch(`/api/video/${id}/${p ? `?p=${encodeURIComponent(p)}` : ''}`, { credentials: 'include' })
+        .then((r) => (r.ok ? r.json() : null))
+        .then((j) => (j?.title ? {
+          title: j.title,
+          category: j.category?.name || '',
+          channel: j.author?.name || '',
+          tags: [...(j.hashtags || []), ...(j.tags || []).map((t) => t?.name || t)].filter((t) => typeof t === 'string'),
+        } : fromPage()))
+        .catch(fromPage));
+    }
+    return rutubeVideos.get(id);
+  }
+
   // ---------- отчёт фону ----------
 
   let lastSent = '';
   async function report() {
-    const malId = findMalId();
+    // На Rutube ссылки на Shikimori/MAL бывают только в чужих комментариях — по ним не ищем
+    const malId = SITE === 'rutube' ? null : findMalId();
     const info = { type: 'page-info', site: SITE, malId, url: location.href, title: findTitle() };
-    if (SITE === 'yummyani') {
+    if (SITE === 'rutube') {
+      const v = await rutubeVideo();
+      info.title = v?.title || '';
+      info.category = v?.category || '';
+      info.channel = v?.channel || '';
+      info.tags = v?.tags || [];
+      info.dub = info.channel;
+      info.episode = null; // серию, сезон и студию озвучки фон берёт из названия
+    } else if (SITE === 'yummyani') {
       const cur = await currentYummyVideo();
       info.dub = cur?.dub || findDubSelect();
       info.episode = cur?.episode ?? null;

@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "Кто это? — персонажи аниме",
   "short_name": "Кто это?",
-  "description": "Показывает фото и имя персонажа аниме, когда о нём говорят в серии. YummyAnime (все плееры), DreamCast и другие сайты.",
+  "description": "Показывает фото и имя персонажа аниме, когда о нём говорят в серии. YummyAnime (все плееры), DreamCast, Rutube и другие сайты.",
   "version": "0.3.6",
   "icons": {
     "16": "icons/icon16.png",
@@ -45,6 +45,7 @@
         "https://*.yummy-anime.ru/*",
         "https://dreamerscast.com/*",
         "https://*.dreamerscast.com/*",
+        "https://rutube.ru/*",
         "https://shikimori.io/animes/*",
         "https://shikimori.one/animes/*"
       ],
